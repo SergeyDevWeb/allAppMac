@@ -6,7 +6,6 @@ struct AllAppApp: App {
         WindowGroup("AllApp") {
             ContentView()
         }
-        .defaultSize(width: 460, height: 540)
-        .windowResizability(.contentSize)
+        .defaultSize(width: 720, height: 600)
     }
 }
