@@ -10,6 +10,9 @@ enum ViewMode: String, CaseIterable {
 enum AppSettings {
     static let viewModeKey = "viewMode"
     static let gridColumnsKey = "gridColumns"
+    /// Имя автосохранения кадра окна: последний размер и позиция восстанавливаются
+    /// после перезапуска (механизм setFrameAutosaveName у NSWindow).
+    static let windowFrameKey = "AllAppMainWindowFrame"
 
     static let defaultGridColumns = 5
     static let minGridColumns = 2

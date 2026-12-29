@@ -11,92 +11,137 @@ struct ContentView: View {
     @FocusState private var searchFocused: Bool
     @AppStorage(AppSettings.viewModeKey) private var viewMode: ViewMode = .list
     @AppStorage(AppSettings.gridColumnsKey) private var gridColumns: Int = AppSettings.defaultGridColumns
+    @State private var launchCounts: [String: Int] = [:]
 
     private var filtered: [AppInfo] {
         FuzzySearch.rank(apps: apps, query: query)
     }
 
+    /// Приложения для верхней полосы: наиболее часто запускаемые.
+    private var frequentApps: [AppInfo] {
+        LaunchCounts.topApps(apps: apps, counts: launchCounts, limit: 12)
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                TextField("Поиск приложений…", text: $query)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($searchFocused)
+        ZStack {
+            // Матовое стекло на всю поверхность окна, включая область приложений.
+            WindowGlass()
+            // Тонировка поверх размытия: приглушает фон, чтобы текст и иконки
+            // читались чётко в светлой и тёмной темах.
+            Color(nsColor: .allAppGlassTint)
+                .allowsHitTesting(false)
 
-                Button {
-                    showSettings.toggle()
-                } label: {
-                    Image(systemName: "gearshape")
+            VStack(spacing: 0) {
+                header
+
+                Divider()
+
+                // Полоса частых приложений скрыта, пока идёт поиск.
+                if query.isEmpty, !frequentApps.isEmpty {
+                    FrequentAppsRow(apps: frequentApps, onTap: launch)
+                    Divider()
                 }
-                .buttonStyle(.borderless)
-                .help("Настройки")
-                .popover(isPresented: $showSettings, arrowEdge: .bottom) {
-                    SettingsView()
+
+                switch viewMode {
+                case .list:
+                    ScrollViewReader { proxy in
+                        List {
+                            ForEach(Array(filtered.enumerated()), id: \.element.id) { index, app in
+                                AppRow(app: app, isSelected: index == selection)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        selection = index
+                                        launch(app)
+                                    }
+                            }
+                        }
+                        .listStyle(.plain)
+                        // Прозрачный фон списка: под строками остаётся стекло.
+                        .scrollContentBackground(.hidden)
+                        .onChange(of: selection) { _, newIndex in
+                            if let index = newIndex, filtered.indices.contains(index) {
+                                proxy.scrollTo(filtered[index].id)
+                            }
+                        }
+                    }
+                case .grid:
+                    AppGridView(apps: filtered, columns: gridColumns, selection: $selection, onTap: launch)
                 }
             }
-            .padding(10)
-
-            Divider()
-
-            switch viewMode {
-            case .list:
-                ScrollViewReader { proxy in
-                    List {
-                        ForEach(Array(filtered.enumerated()), id: \.element.id) { index, app in
-                            AppRow(app: app)
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    selection = index
-                                    launch(app)
-                                }
-                                .listRowBackground(
-                                    index == selection
-                                        ? Color.accentColor.opacity(0.25)
-                                        : Color.clear
-                                )
-                        }
-                    }
-                    .listStyle(.plain)
-                    .onChange(of: selection) { _, newIndex in
-                        if let index = newIndex, filtered.indices.contains(index) {
-                            proxy.scrollTo(filtered[index].id)
-                        }
+            .onChange(of: query) { _, _ in
+                // После изменения запроса выбираем первый элемент отфильтрованного списка.
+                selection = filtered.isEmpty ? nil : 0
+            }
+            .onAppear {
+                apps = AppScanner.scan()
+                launchCounts = LaunchCounts.load()
+                searchFocused = true
+                selection = filtered.isEmpty ? nil : 0
+                if keyboardMonitor == nil {
+                    keyboardMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                        self.handleKeyDown(event)
                     }
                 }
-            case .grid:
-                AppGridView(apps: filtered, columns: gridColumns, selection: $selection, onTap: launch)
+            }
+            .onDisappear {
+                if let monitor = keyboardMonitor {
+                    NSEvent.removeMonitor(monitor)
+                    keyboardMonitor = nil
+                }
             }
         }
+        // Содержимое уходит под верхнюю кромку окна: без системной шапки
+        // inset'ов safe area сверху быть не должно.
+        .ignoresSafeArea()
         .background(WindowCapture(box: windowBox))
-        .onChange(of: query) { _, _ in
-            // После изменения запроса выбираем первый элемент отфильтрованного списка.
-            selection = filtered.isEmpty ? nil : 0
-        }
-        .onAppear {
-            apps = AppScanner.scan()
-            searchFocused = true
-            selection = filtered.isEmpty ? nil : 0
-            if keyboardMonitor == nil {
-                keyboardMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                    self.handleKeyDown(event)
-                }
+    }
+
+    /// Верхняя строка панели: небольшой значок AllApp слева, крупный поиск без
+    /// тяжёлой рамки и кнопка «…» для настроек справа.
+    private var header: some View {
+        HStack(spacing: 10) {
+            Image(nsImage: NSApplication.shared.applicationIconImage)
+                .resizable()
+                .frame(width: 22, height: 22)
+                .cornerRadius(5)
+
+            TextField("Поиск приложений…", text: $query)
+                .textFieldStyle(.plain)
+                .font(.title)
+                .focused($searchFocused)
+
+            Button {
+                showSettings.toggle()
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.title3)
+            }
+            .buttonStyle(.borderless)
+            .help("Настройки")
+            .popover(isPresented: $showSettings, arrowEdge: .bottom) {
+                SettingsView()
             }
         }
-        .onDisappear {
-            if let monitor = keyboardMonitor {
-                NSEvent.removeMonitor(monitor)
-                keyboardMonitor = nil
-            }
-        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 
     private func launch(_ app: AppInfo) {
+        // Считаем запуск для полосы частых приложений.
+        launchCounts[app.id, default: 0] += 1
+        LaunchCounts.save(launchCounts)
         NSWorkspace.shared.openApplication(
             at: app.url,
             configuration: NSWorkspace.OpenConfiguration()
         ) { _, error in
             if let error {
                 NSLog("AllApp: запуск \(app.name) не удался: \(error.localizedDescription)")
+                return
+            }
+            // Приложение запускается: сворачиваем панель в Dock, чтобы оно
+            // было впереди. Клик по иконке AllApp разворачивает то же окно.
+            DispatchQueue.main.async {
+                windowBox.window?.miniaturize(nil)
             }
         }
     }
@@ -110,8 +155,13 @@ struct ContentView: View {
         }
         // Не мешаем поповеру настроек: там стрелки должны работать со слайдером.
         guard !showSettings else { return event }
-        // Не перехватываем комбинации с Cmd/Option/Control.
         let modifiers = event.modifierFlags
+        // Светофоры скрыты, поэтому ⌘W — способ закрыть окно.
+        if modifiers.contains(.command), event.keyCode == KeyCode.w {
+            windowBox.window?.performClose(nil)
+            return nil
+        }
+        // Не перехватываем остальные комбинации с Cmd/Option/Control.
         if modifiers.contains(.command) || modifiers.contains(.option) || modifiers.contains(.control) {
             return event
         }
@@ -142,6 +192,8 @@ struct ContentView: View {
 
 struct AppRow: View {
     let app: AppInfo
+    var isSelected: Bool = false
+    @State private var isHovered = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -150,6 +202,65 @@ struct AppRow: View {
             Spacer()
         }
         .padding(.vertical, 2)
+        .listRowBackground(rowBackground)
+        .onHover { isHovered = $0 }
+        // Плавное появление и гашение подсветки наведения и выделения.
+        .animation(.easeInOut(duration: 0.18), value: isHovered)
+        .animation(.easeInOut(duration: 0.18), value: isSelected)
+    }
+
+    /// Подсветка строки: выделение — акцентом, наведение — мягкая нейтральная,
+    /// читаемая на стекле в обеих темах.
+    @ViewBuilder
+    private var rowBackground: some View {
+        if isSelected {
+            Color.accentColor.opacity(0.25)
+        } else if isHovered {
+            Color.primary.opacity(0.10)
+        } else {
+            Color.clear
+        }
+    }
+}
+
+/// Верхняя полоса панели: наиболее часто запускаемые приложения.
+/// Горизонтальная лента иконок; скрыта, пока введён поисковый запрос.
+struct FrequentAppsRow: View {
+    let apps: [AppInfo]
+    let onTap: (AppInfo) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 14) {
+                ForEach(apps) { app in
+                    FrequentAppIcon(app: app) { onTap(app) }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+        }
+    }
+}
+
+/// Иконка в полосе частых приложений: мягкая подсветка наведения с плавным
+/// затуханием, название приложения — во всплывающей подсказке.
+struct FrequentAppIcon: View {
+    let app: AppInfo
+    let onTap: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        AppIconView(path: app.url.path, size: 44)
+            .frame(width: 56, height: 56)
+            .background(
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(isHovered ? Color.primary.opacity(0.10) : Color.clear)
+            )
+            .contentShape(Rectangle())
+            .onTapGesture { onTap() }
+            .onHover { isHovered = $0 }
+            .animation(.easeInOut(duration: 0.18), value: isHovered)
+            .help(app.name)
     }
 }
 
@@ -201,8 +312,8 @@ struct AppGridView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVGrid(
-                    columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: columns),
-                    spacing: 18
+                    columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: columns),
+                    spacing: 20
                 ) {
                     ForEach(Array(apps.enumerated()), id: \.element.id) { index, app in
                         AppTile(app: app, isSelected: index == selection)
@@ -213,7 +324,7 @@ struct AppGridView: View {
                             }
                     }
                 }
-                .padding(14)
+                .padding(16)
             }
             .onChange(of: selection) { _, newIndex in
                 if let index = newIndex, apps.indices.contains(index) {
@@ -227,21 +338,49 @@ struct AppGridView: View {
 struct AppTile: View {
     let app: AppInfo
     var isSelected: Bool = false
+    @State private var isHovered = false
 
     var body: some View {
-        VStack(spacing: 6) {
-            AppIconView(path: app.url.path, size: 48)
+        VStack(spacing: 8) {
+            AppIconView(path: app.url.path, size: 64)
+            // Фиксированная высота подписи в две строки: все плитки одной высоты,
+            // иконки выровнены по общей линии. Многоточие в конце — без переноса
+            // одиночной последней буквы.
             Text(app.name)
-                .font(.caption)
+                .font(.callout)
+                .fontWeight(.medium)
                 .lineLimit(2)
+                .truncationMode(.tail)
                 .multilineTextAlignment(.center)
+                .frame(height: 34)
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity)
-        .padding(6)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(isSelected ? Color.accentColor.opacity(0.25) : Color.clear)
-        )
+        .background(tileBackground)
+        .onHover { isHovered = $0 }
+        // Плавное появление и гашение подсветки наведения и выделения.
+        .animation(.easeInOut(duration: 0.18), value: isHovered)
+        .animation(.easeInOut(duration: 0.18), value: isSelected)
+    }
+
+    /// Подсветка плитки на стекле: выделение — акцентом с обводкой,
+    /// наведение — мягкая нейтральная тонировка, читаемая в обеих темах.
+    @ViewBuilder
+    private var tileBackground: some View {
+        if isSelected {
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color.accentColor.opacity(0.32))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
+                }
+        } else if isHovered {
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color.primary.opacity(0.10))
+        } else {
+            Color.clear
+        }
     }
 }
 
@@ -265,6 +404,7 @@ private enum KeyCode {
     static let returnKey: UInt16 = 36
     static let keypadEnter: UInt16 = 76
     static let escape: UInt16 = 53
+    static let w: UInt16 = 13
 }
 
 /// Держит слабую ссылку на окно, в котором находится представление, чтобы
@@ -273,17 +413,77 @@ private final class WindowBox {
     weak var window: NSWindow?
 }
 
-/// Нулевой NSView, который захватывает окно, в которое его положили.
+/// Радиус скругления углов окна панели лаунчера.
+private let windowCornerRadius: CGFloat = 24
+
+extension NSColor {
+    /// Тонировка матового стекла: плотная в тёмной теме и светлая в светлой,
+    /// чтобы содержимое окна оставалось читаемым на любом фоне.
+    static let allAppGlassTint = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor.black.withAlphaComponent(0.35)
+            : NSColor.white.withAlphaComponent(0.5)
+    }
+}
+
+/// Матовое стекло на всю поверхность окна: размывает то, что находится за
+/// окном, и адаптируется к светлой и тёмной темам системы.
+private struct WindowGlass: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .hudWindow
+        view.blendingMode = .behindWindow
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
+/// Нулевой NSView, который захватывает окно, в которое его положили, и оформляет
+/// панель лаунчера: прозрачный фон со скруглениями, перетаскивание за свободную
+/// область, скрытые светофоры и автосохранение последнего размера окна.
 private struct WindowCapture: NSViewRepresentable {
     let box: WindowBox
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
+        configure(view.window)
+        // Окно может появиться позже — настраиваем ещё раз в следующем цикле.
         DispatchQueue.main.async {
-            box.window = view.window
+            configure(view.window)
         }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private func configure(_ window: NSWindow?) {
+        guard let window else { return }
+        box.window = window
+        // Ссылка для восстановления окна по клику на иконку в Dock.
+        AllAppDelegate.mainWindow = window
+
+        // Прозрачное окно: стекло видно целиком, углы скруглены.
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.styleMask.insert(.fullSizeContentView)
+        // Перетаскивание за свободную область, в том числе за шапку панели.
+        window.isMovableByWindowBackground = true
+        // Светофоры убраны: закрываем окно через ⌘W.
+        window.standardWindowButton(.closeButton)?.isHidden = true
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        window.standardWindowButton(.zoomButton)?.isHidden = true
+        // Крупные скругления всей поверхности окна.
+        if let content = window.contentView {
+            content.wantsLayer = true
+            content.layer?.cornerRadius = windowCornerRadius
+            content.layer?.masksToBounds = true
+        }
+        // Последний размер и позиция окна восстанавливаются после перезапуска.
+        window.setFrameAutosaveName(AppSettings.windowFrameKey)
+        window.setFrameUsingName(AppSettings.windowFrameKey)
+    }
 }
