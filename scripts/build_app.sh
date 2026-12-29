@@ -13,7 +13,7 @@ echo "==> assembling $BUNDLE"
 rm -rf "$BUNDLE"
 mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
 cp ".build/release/$APP_NAME" "$BUNDLE/Contents/MacOS/$APP_NAME"
-cp Assets/AllApp.icns "$BUNDLE/Contents/Resources/AllApp.icns"
+cp Assets/AllApp.icns Assets/StudioPortrait.jpg "$BUNDLE/Contents/Resources/"
 
 cat > "$BUNDLE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

@@ -1,7 +1,9 @@
+import AppKit
 import SwiftUI
 
 /// Поповер настроек: режим отображения и число колонок сетки.
 struct SettingsView: View {
+    let showAbout: () -> Void
     @AppStorage(AppSettings.viewModeKey) private var viewMode: ViewMode = .list
     @AppStorage(AppSettings.gridColumnsKey) private var gridColumns: Int = AppSettings.defaultGridColumns
 
@@ -29,8 +31,98 @@ struct SettingsView: View {
                     )
                 }
             }
+            Divider()
+
+            Button("О программе…", action: showAbout)
         }
         .padding(14)
         .frame(width: 280)
+    }
+}
+
+struct AboutView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pose = 0
+
+    private static let portraitFrames: [CGImage] = {
+        guard let url = Bundle.main.url(forResource: "StudioPortrait", withExtension: "jpg"),
+              let data = try? Data(contentsOf: url),
+              let bitmap = NSBitmapImageRep(data: data),
+              let image = bitmap.cgImage else { return [] }
+
+        let width = image.width / 2
+        let height = image.height / 2
+        return (0..<4).compactMap { index in
+            image.cropping(to: CGRect(
+                x: index % 2 * width, y: index / 2 * height,
+                width: width, height: height
+            ))
+        }
+    }()
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Group {
+                if Self.portraitFrames.indices.contains(pose) {
+                    Image(decorative: Self.portraitFrames[pose], scale: 1)
+                        .resizable()
+                } else {
+                    Image(nsImage: NSApplication.shared.applicationIconImage)
+                        .resizable()
+                }
+            }
+            .scaledToFit()
+            .frame(width: 300, height: 300)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .accessibilityHidden(true)
+            .task(id: reduceMotion) {
+                guard Self.portraitFrames.count == 4 else { return }
+                if reduceMotion {
+                    pose = 3
+                    return
+                }
+
+                pose = 0
+                do {
+                    try await Task.sleep(for: .seconds(1.78))
+                    for nextPose in 1...3 {
+                        pose = nextPose
+                        if nextPose < 3 {
+                            try await Task.sleep(for: .milliseconds(120))
+                        }
+                    }
+                } catch {
+                    // Закрытие окна или изменение настройки отменяет анимацию.
+                }
+            }
+
+            Text("AllApp")
+                .font(.title2.bold())
+            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
+                    Text("Версия \(version) (\(build))")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Версия \(version)")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Text("Сергей Бреславец · Breslavets Studio")
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("История изменений")
+                    .font(.headline)
+                Text("0.1.0")
+                    .font(.subheadline.bold())
+                Text("Поиск и запуск приложений с клавиатуры, режимы списка и сетки, панель частых приложений и восстановление окна из Dock.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(20)
+        .frame(width: 360)
     }
 }

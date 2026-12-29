@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 
 struct ContentView: View {
+    @Environment(\.openWindow) private var openWindow
     @State private var apps: [AppInfo] = []
     @State private var query = ""
     @State private var showSettings = false
@@ -119,7 +120,10 @@ struct ContentView: View {
             .buttonStyle(.borderless)
             .help("Настройки")
             .popover(isPresented: $showSettings, arrowEdge: .bottom) {
-                SettingsView()
+                SettingsView {
+                    showSettings = false
+                    openWindow(id: "about")
+                }
             }
         }
         .padding(.horizontal, 16)

@@ -22,6 +22,12 @@ struct AllAppApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {}
         }
+
+        Window("О программе AllApp", id: "about") {
+            AboutView()
+        }
+        .windowResizability(.contentSize)
+        .commandsRemoved()
     }
 }
 
