@@ -13,14 +13,44 @@ struct ContentView: View {
     @AppStorage(AppSettings.viewModeKey) private var viewMode: ViewMode = .list
     @AppStorage(AppSettings.gridColumnsKey) private var gridColumns: Int = AppSettings.defaultGridColumns
     @State private var launchCounts: [String: Int] = [:]
+    @StateObject private var categoryStore = CategoryStore()
+    /// Выбранный чип категории; nil означает «Все».
+    @State private var selectedCategory: String? = nil
 
     private var filtered: [AppInfo] {
-        FuzzySearch.rank(apps: apps, query: query)
+        // Чипсы категорий фильтруют список только когда поле поиска пусто;
+        // при введённом тексте поиск сквозной по всем приложениям.
+        let pool: [AppInfo]
+        if query.isEmpty, let selected = selectedCategory {
+            pool = apps.filter { categoryStore.resolvedCategory(for: $0)?.id == selected }
+        } else {
+            pool = apps
+        }
+        return FuzzySearch.rank(apps: pool, query: query)
     }
 
     /// Приложения для верхней полосы: наиболее часто запускаемые.
     private var frequentApps: [AppInfo] {
         LaunchCounts.topApps(apps: apps, counts: launchCounts, limit: 12)
+    }
+
+    /// Ряд чипсов категорий: «Все» и каждая категория. Выбор чипса
+    /// фильтрует список, пока поле поиска пусто.
+    private var categoryChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                CategoryChip(title: "Все", isSelected: selectedCategory == nil) {
+                    selectedCategory = nil
+                }
+                ForEach(categoryStore.categories) { category in
+                    CategoryChip(title: category.name, isSelected: selectedCategory == category.id) {
+                        selectedCategory = category.id
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
     }
 
     var body: some View {
@@ -37,9 +67,13 @@ struct ContentView: View {
 
                 Divider()
 
-                // Полоса частых приложений скрыта, пока идёт поиск.
-                if query.isEmpty, !frequentApps.isEmpty {
-                    FrequentAppsRow(apps: frequentApps, onTap: launch)
+                // Чипсы категорий и полоса частых приложений: только
+                // когда поле поиска пусто.
+                if query.isEmpty {
+                    categoryChips
+                    if !frequentApps.isEmpty {
+                        FrequentAppsRow(apps: frequentApps, onTap: launch)
+                    }
                     Divider()
                 }
 
@@ -48,7 +82,12 @@ struct ContentView: View {
                     ScrollViewReader { proxy in
                         List {
                             ForEach(Array(filtered.enumerated()), id: \.element.id) { index, app in
-                                AppRow(app: app, isSelected: index == selection)
+                                AppRow(
+                                    app: app,
+                                    isSelected: index == selection,
+                                    categoryName: query.isEmpty ? nil : categoryStore.resolvedCategory(for: app)?.name,
+                                    store: categoryStore
+                                )
                                     .contentShape(Rectangle())
                                     .onTapGesture {
                                         selection = index
@@ -66,16 +105,28 @@ struct ContentView: View {
                         }
                     }
                 case .grid:
-                    AppGridView(apps: filtered, columns: gridColumns, selection: $selection, onTap: launch)
+                    AppGridView(
+                        apps: filtered,
+                        columns: gridColumns,
+                        selection: $selection,
+                        onTap: launch,
+                        store: categoryStore,
+                        showCategories: !query.isEmpty
+                    )
                 }
             }
             .onChange(of: query) { _, _ in
                 // После изменения запроса выбираем первый элемент отфильтрованного списка.
                 selection = filtered.isEmpty ? nil : 0
             }
+            .onChange(of: selectedCategory) { _, _ in
+                // После смены категории так же выбираем первый элемент.
+                selection = filtered.isEmpty ? nil : 0
+            }
             .onAppear {
                 apps = AppScanner.scan()
                 launchCounts = LaunchCounts.load()
+                categoryStore.refreshSpotlightCategories()
                 searchFocused = true
                 selection = filtered.isEmpty ? nil : 0
                 if keyboardMonitor == nil {
@@ -110,6 +161,10 @@ struct ContentView: View {
                 .textFieldStyle(.plain)
                 .font(.title)
                 .focused($searchFocused)
+                // Начальный фокус на поиске при старте: .defaultFocus срабатывает,
+                // когда окно становится key, в отличие от установки @FocusState
+                // в onAppear, которая часто теряется до активации окна.
+                .defaultFocus($searchFocused, true)
 
             Button {
                 showSettings.toggle()
@@ -120,7 +175,7 @@ struct ContentView: View {
             .buttonStyle(.borderless)
             .help("Настройки")
             .popover(isPresented: $showSettings, arrowEdge: .bottom) {
-                SettingsView {
+                SettingsView(store: categoryStore) {
                     showSettings = false
                     openWindow(id: "about")
                 }
@@ -197,6 +252,9 @@ struct ContentView: View {
 struct AppRow: View {
     let app: AppInfo
     var isSelected: Bool = false
+    /// Бейдж названия категории; передаётся только во время поиска.
+    var categoryName: String? = nil
+    let store: CategoryStore
     @State private var isHovered = false
 
     var body: some View {
@@ -204,10 +262,18 @@ struct AppRow: View {
             AppIconView(path: app.url.path, size: 28)
             Text(app.name)
             Spacer()
+            if let categoryName {
+                Text(categoryName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.vertical, 2)
         .listRowBackground(rowBackground)
         .onHover { isHovered = $0 }
+        .contextMenu {
+            CategoryContextMenu(app: app, store: store)
+        }
         // Плавное появление и гашение подсветки наведения и выделения.
         .animation(.easeInOut(duration: 0.18), value: isHovered)
         .animation(.easeInOut(duration: 0.18), value: isSelected)
@@ -223,6 +289,61 @@ struct AppRow: View {
             Color.primary.opacity(0.10)
         } else {
             Color.clear
+        }
+    }
+}
+
+/// Чип категории: кнопка-капсула над списком. Выбранное состояние
+/// акцентное, невыбранное — мягкая тонировка.
+struct CategoryChip: View {
+    let title: String
+    let isSelected: Bool
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            Text(title)
+                .font(.callout)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule()
+                        .fill(isSelected ? Color.accentColor.opacity(0.85) : Color.primary.opacity(0.08))
+                )
+                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Контекстное меню приложения: ручное назначение категории.
+/// Ручная привязка важнее автоматической классификации;
+/// «Определить автоматически» снимает привязку и возвращает приложение к авто.
+struct CategoryContextMenu: View {
+    let app: AppInfo
+    let store: CategoryStore
+
+    var body: some View {
+        let manual = store.manualAssignment(for: app)
+        if manual != nil {
+            Button {
+                store.setManualCategory(nil, for: app)
+            } label: {
+                Label("Определить автоматически", systemImage: "wand.and.stars")
+            }
+            Divider()
+        }
+        ForEach(store.categories) { category in
+            Button {
+                store.setManualCategory(category.id, for: app)
+            } label: {
+                if manual == category.id {
+                    Label(category.name, systemImage: "checkmark")
+                } else {
+                    Text(category.name)
+                }
+            }
         }
     }
 }
@@ -311,6 +432,9 @@ struct AppGridView: View {
     let columns: Int
     @Binding var selection: Int?
     let onTap: (AppInfo) -> Void
+    let store: CategoryStore
+    /// Показывать категорию на плитках: только во время поиска.
+    let showCategories: Bool
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -320,7 +444,12 @@ struct AppGridView: View {
                     spacing: 20
                 ) {
                     ForEach(Array(apps.enumerated()), id: \.element.id) { index, app in
-                        AppTile(app: app, isSelected: index == selection)
+                        AppTile(
+                            app: app,
+                            isSelected: index == selection,
+                            categoryName: showCategories ? store.resolvedCategory(for: app)?.name : nil,
+                            store: store
+                        )
                             .contentShape(Rectangle())
                             .onTapGesture {
                                 selection = index
@@ -342,6 +471,9 @@ struct AppGridView: View {
 struct AppTile: View {
     let app: AppInfo
     var isSelected: Bool = false
+    /// Бейдж названия категории; передаётся только во время поиска.
+    var categoryName: String? = nil
+    let store: CategoryStore
     @State private var isHovered = false
 
     var body: some View {
@@ -362,6 +494,22 @@ struct AppTile: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity)
         .background(tileBackground)
+        // Бейдж категории во время поиска: накладка в углу, не влияет
+        // на высоту плиток и их выравнивание.
+        .overlay(alignment: .topTrailing) {
+            if let categoryName {
+                Text(categoryName)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.primary.opacity(0.12)))
+                    .padding(8)
+            }
+        }
+        .contextMenu {
+            CategoryContextMenu(app: app, store: store)
+        }
         .onHover { isHovered = $0 }
         // Плавное появление и гашение подсветки наведения и выделения.
         .animation(.easeInOut(duration: 0.18), value: isHovered)

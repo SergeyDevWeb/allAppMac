@@ -10,6 +10,10 @@ enum ViewMode: String, CaseIterable {
 enum AppSettings {
     static let viewModeKey = "viewMode"
     static let gridColumnsKey = "gridColumns"
+    /// Список категорий и ручные привязки приложений к категориям
+    /// (JSON в UserDefaults).
+    static let categoriesKey = "categories"
+    static let categoryAssignmentsKey = "categoryAssignments"
     /// Имя автосохранения кадра окна: последний размер и позиция восстанавливаются
     /// после перезапуска (механизм setFrameAutosaveName у NSWindow).
     static let windowFrameKey = "AllAppMainWindowFrame"

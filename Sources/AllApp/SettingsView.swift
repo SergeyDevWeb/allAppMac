@@ -1,11 +1,14 @@
 import AppKit
 import SwiftUI
 
-/// Поповер настроек: режим отображения и число колонок сетки.
+/// Поповер настроек: режим отображения, число колонок сетки
+/// и категории приложений.
 struct SettingsView: View {
+    @ObservedObject var store: CategoryStore
     let showAbout: () -> Void
     @AppStorage(AppSettings.viewModeKey) private var viewMode: ViewMode = .list
     @AppStorage(AppSettings.gridColumnsKey) private var gridColumns: Int = AppSettings.defaultGridColumns
+    @State private var newCategoryName = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -33,10 +36,77 @@ struct SettingsView: View {
             }
             Divider()
 
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Категории")
+                    .font(.subheadline.weight(.semibold))
+                ForEach(store.categories) { category in
+                    CategoryEditRow(category: category, store: store)
+                }
+                HStack(spacing: 6) {
+                    TextField("Новая категория", text: $newCategoryName)
+                        .textFieldStyle(.plain)
+                        .onSubmit(addCategory)
+                    Button(action: addCategory) {
+                        Image(systemName: "plus.circle.fill")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(newCategoryName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .help("Добавить категорию")
+                }
+            }
+            Divider()
+
             Button("О программе…", action: showAbout)
         }
         .padding(14)
         .frame(width: 280)
+    }
+
+    private func addCategory() {
+        let trimmed = newCategoryName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        store.addCategory(name: trimmed)
+        newCategoryName = ""
+    }
+}
+
+/// Строка категории в настройках: переименование и удаление.
+/// Имя сохраняется при каждом непустом изменении; пустое значение
+/// по Enter возвращает исходное.
+private struct CategoryEditRow: View {
+    let category: AppCategory
+    @ObservedObject var store: CategoryStore
+    @State private var draft: String
+
+    init(category: AppCategory, store: CategoryStore) {
+        self.category = category
+        self.store = store
+        _draft = State(initialValue: category.name)
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            TextField("Название", text: $draft)
+                .textFieldStyle(.plain)
+                .onChange(of: draft) { _, newValue in
+                    let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        store.renameCategory(id: category.id, name: trimmed)
+                    }
+                }
+                .onSubmit {
+                    let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    draft = trimmed.isEmpty ? category.name : trimmed
+                }
+            Button {
+                store.removeCategory(id: category.id)
+            } label: {
+                Image(systemName: "trash")
+                    .font(.caption)
+            }
+            .buttonStyle(.borderless)
+            .help("Удалить категорию")
+        }
     }
 }
 
