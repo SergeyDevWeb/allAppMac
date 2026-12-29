@@ -60,6 +60,15 @@ final class AllAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Клик вне приложения сворачивает панель в Dock — так же, как после
+        // запуска приложения; разворачивает клик по иконке Dock.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appDidResignActive),
+            name: NSApplication.didResignActiveNotification,
+            object: nil
+        )
+
         guard #available(macOS 26, *),
               let iconURL = Bundle.main.url(forResource: "AllApp", withExtension: "icns"),
               let icon = NSImage(contentsOf: iconURL) else { return }
@@ -72,5 +81,12 @@ final class AllAppDelegate: NSObject, NSApplicationDelegate {
         imageView.autoresizingMask = [.width, .height]
         tile.contentView = imageView
         tile.display()
+    }
+
+    /// Когда приложение теряет фокус (клик вне окна), панель сворачивается
+    /// в Dock. Если панель уже свёрнута или окно не видно — ничего не делаем.
+    @objc private func appDidResignActive() {
+        guard let window = Self.mainWindow, window.isVisible, !window.isMiniaturized else { return }
+        window.miniaturize(nil)
     }
 }
